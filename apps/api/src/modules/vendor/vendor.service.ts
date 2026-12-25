@@ -683,6 +683,20 @@ export class VendorService {
 
         resolvedParts.push({ partId: part.id, quantity: p.quantity, unitCost: p.unitCost });
 
+        // Parts share one cost, so average the new stock with what is already on
+        // hand in every branch. Stock without a recorded cost can't be averaged.
+        const { _sum } = await tx.partInventory.aggregate({
+          where: { partId: part.id },
+          _sum: { quantity: true },
+        });
+        const currentCost = Number(part.purchaseCost ?? 0);
+        const onHand = currentCost > 0 ? Math.max(0, _sum.quantity ?? 0) : 0;
+        const averageCost = (onHand * currentCost + p.quantity * p.unitCost) / (onHand + p.quantity);
+        await tx.part.update({
+          where: { id: part.id },
+          data: { purchaseCost: averageCost.toFixed(2) },
+        });
+
         // Upsert PartInventory for this branch
         await tx.partInventory.upsert({
           where: { partId_branchId: { partId: part.id, branchId: data.branchId } },
