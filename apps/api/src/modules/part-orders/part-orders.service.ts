@@ -558,13 +558,6 @@ const partOrder = await tx.partOrder.create({
     }
 
     const updatedOrder = await this.prisma.client.$transaction(async (tx) => {
-      if (status === OrderStatus.CONFIRMED && currentStatus === OrderStatus.PAID) {
-        const reservedQuantity = order.partInventory.reservedQuantity;
-        if (order.partInventory.quantity < order.quantity || reservedQuantity < order.quantity) {
-          throw new BadRequestException("Insufficient reserved stock to confirm this order");
-        }
-      }
-
       if (status === OrderStatus.CANCELLED) {
         await this.restorePartOrderStock(tx, order);
         // Reverse COGS + restore Inventory GL only if stock was actually deducted
@@ -607,31 +600,7 @@ const partOrder = await tx.partOrder.create({
 
       // When order is confirmed, deduct the actual inventory quantity
       if (status === OrderStatus.CONFIRMED && currentStatus === OrderStatus.PAID) {
-        await tx.partInventory.update({
-          where: { id: order.partInventoryId },
-          data: {
-            quantity: {
-              decrement: order.quantity,
-            },
-            reservedQuantity: {
-              decrement: order.quantity,
-            },
-          },
-        });
-
-        // Create stock movement record
-        await tx.stockMovement.create({
-          data: {
-            inventoryId: order.partInventoryId,
-            movementType: "STOCK_OUT",
-            quantity: -order.quantity,
-            reason: `Part order confirmed: ${updatedOrder.orderNumber}`,
-            performedById: user.id,
-          },
-        });
-
-        // Post COGS + reduce Inventory GL now that stock is deducted
-        await this.postPartCogs(tx, updatedOrder.orderNumber, order.partId, order.quantity);
+        await this.deductReservedStock(tx, order, user.id, "Part order confirmed");
       }
 
       await tx.auditLog.create({
@@ -1067,30 +1036,9 @@ const partOrder = await tx.partOrder.create({
 
       // 4. Update part inventory if order was not already confirmed (stock not yet deducted)
       if (order.status === OrderStatus.PAID) {
-        await tx.partInventory.update({
-          where: { id: order.partInventoryId },
-          data: {
-            quantity: {
-              decrement: order.quantity,
-            },
-            reservedQuantity: {
-              decrement: order.quantity,
-            },
-          },
-        });
-
-        // Create stock movement record
-        await tx.stockMovement.create({
-          data: {
-            inventoryId: order.partInventoryId,
-            movementType: "STOCK_OUT",
-            quantity: -order.quantity,
-            reason: `Part order completed onsite: ${updatedOrder.orderNumber}`,
-            performedById: user.id,
-          },
-        });
-      } else if (order.status === OrderStatus.CONFIRMED) {
-        // If already confirmed, just clear reserved quantity
+        await this.deductReservedStock(tx, order, user.id, "Part order completed onsite");
+      } else if (!(await this.isStockDeducted(tx, order))) {
+        // Confirmed before approval deducted stock: only the reservation is left to clear
         await tx.partInventory.update({
           where: { id: order.partInventoryId },
           data: {
@@ -1299,6 +1247,8 @@ const partOrder = await tx.partOrder.create({
             paymentState: Number(order.balanceDue) <= 0 ? PaymentState.PAID : PaymentState.PARTIAL,
           },
         });
+
+        await this.deductReservedStock(tx, order, user.id, "Part order confirmed");
 
         const arAcc = await tx.account.findFirst({ where: { subtype: AccountSubtype.AR } });
 
@@ -1622,10 +1572,10 @@ const partOrder = await tx.partOrder.create({
   }
 
   /**
-   * Helper method to restore part stock depending on the status of the cancelled order
+   * Helper method to restore part stock, depending on whether the cancelled order's stock was deducted
    */
   private async restorePartOrderStock(tx: any, order: any) {
-    if (order.status === OrderStatus.PENDING_PAYMENT || order.status === OrderStatus.PAID) {
+    if (!(await this.isStockDeducted(tx, order))) {
       // Stock was only reserved, not fully deducted
       await tx.partInventory.update({
         where: { id: order.partInventoryId },
@@ -1633,7 +1583,7 @@ const partOrder = await tx.partOrder.create({
           reservedQuantity: { decrement: order.quantity },
         },
       });
-    } else if (order.status === OrderStatus.CONFIRMED || order.status === OrderStatus.READY_FOR_DELIVERY || order.status === OrderStatus.DELIVERED) {
+    } else {
       // Stock was fully deducted and reservation was cleared.
       // Increment quantity back.
       await tx.partInventory.update({
@@ -1654,6 +1604,58 @@ const partOrder = await tx.partOrder.create({
         },
       });
     }
+  }
+
+  /**
+   * Turn an order's reservation into an actual stock deduction, and book its cost.
+   */
+  private async deductReservedStock(tx: any, order: any, userId: string, reason: string) {
+    const { count } = await tx.partInventory.updateMany({
+      where: {
+        id: order.partInventoryId,
+        quantity: { gte: order.quantity },
+        reservedQuantity: { gte: order.quantity },
+      },
+      data: {
+        quantity: { decrement: order.quantity },
+        reservedQuantity: { decrement: order.quantity },
+      },
+    });
+    if (count === 0) {
+      throw new BadRequestException("Insufficient reserved stock to confirm this order");
+    }
+
+    await tx.stockMovement.create({
+      data: {
+        inventoryId: order.partInventoryId,
+        movementType: "STOCK_OUT",
+        quantity: -order.quantity,
+        reason: `${reason}: ${order.orderNumber}`,
+        performedById: userId,
+      },
+    });
+
+    await this.postPartCogs(tx, order.orderNumber, order.partId, order.quantity);
+  }
+
+  /**
+   * Whether this order's stock was really taken out. Its status can't tell, because
+   * approving an online payment used to confirm the order without deducting stock.
+   */
+  private async isStockDeducted(tx: any, order: any): Promise<boolean> {
+    const movement = await tx.stockMovement.findFirst({
+      where: {
+        inventoryId: order.partInventoryId,
+        movementType: "STOCK_OUT",
+        reason: { endsWith: `: ${order.orderNumber}` },
+      },
+    });
+    if (movement) return true;
+
+    const cogsEntry = await tx.journalEntry.findUnique({
+      where: { entryNo: `JV-COGS-${order.orderNumber}` },
+    });
+    return cogsEntry !== null;
   }
 
   /**
