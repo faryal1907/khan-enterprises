@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { UserRole, OrderStatus, BikeStatus, DeliveryStatus, PaymentStatus } from '@khan/prisma';
 
@@ -6,6 +6,21 @@ type DashboardUser = {
   role: UserRole;
   branchId: string | null;
 };
+
+type ProfitGroup = {
+  key: string;
+  type: 'BIKE' | 'PART' | 'OTHER';
+  orderId: string | null;
+  date: Date;
+  description: string;
+  revenue: number;
+  cost: number;
+};
+
+type OrderRef = { id: string; type: 'BIKE' | 'PART'; saleDate: Date | null; createdAt: Date };
+type OrderDetail = { customerName: string; status: OrderStatus; item: string };
+
+const roundMoney = (value: number) => Math.round(value * 100) / 100;
 
 @Injectable()
 export class DashboardService {
@@ -157,6 +172,154 @@ export class DashboardService {
       totalExpenses,
       totalProfit,
       bikesSold,
+    };
+  }
+
+  /**
+   * Breaks the dashboard's total profit down by what produced it: one row per
+   * order, plus one per expense or other entry. Uses the same journal lines as
+   * getStats, so the rows always add up to the total shown on the dashboard.
+   */
+  async getProfitHistory(
+    user: DashboardUser,
+    { type, page, limit }: { type?: 'SALES' | 'OTHER'; page: number; limit: number },
+  ) {
+    // The profit total covers every branch, so its rows would show a
+    // branch-scoped manager the other branches' orders.
+    if (user.role !== UserRole.ADMIN && user.branchId) {
+      throw new ForbiddenException('Profit history is only available to users with access to all branches.');
+    }
+
+    const orderDates = { id: true, orderNumber: true, saleDate: true, createdAt: true } as const;
+    const [entries, bikeOrders, partOrders] = await Promise.all([
+      this.prisma.client.journalEntry.findMany({
+        where: {
+          status: 'POSTED',
+          lines: { some: { account: { category: { in: ['REVENUE', 'EXPENSE'] } } } },
+        },
+        orderBy: { createdAt: 'asc' },
+        select: {
+          id: true,
+          date: true,
+          description: true,
+          sourceRef: true,
+          reversesJournalEntryId: true,
+          lines: {
+            where: { account: { category: { in: ['REVENUE', 'EXPENSE'] } } },
+            select: { debit: true, credit: true, account: { select: { category: true } } },
+          },
+        },
+      }),
+      this.prisma.client.order.findMany({ select: orderDates }),
+      this.prisma.client.partOrder.findMany({ select: orderDates }),
+    ]);
+
+    const orders = new Map<string, OrderRef>([
+      ...bikeOrders.map((order) => [order.orderNumber, { ...order, type: 'BIKE' as const }] as const),
+      ...partOrders.map((order) => [order.orderNumber, { ...order, type: 'PART' as const }] as const),
+    ]);
+    const entriesById = new Map(entries.map((entry) => [entry.id, entry]));
+    const groups = new Map<string, ProfitGroup>();
+
+    for (const entry of entries) {
+      // Some reversals have no sourceRef, so follow them back to what they reverse.
+      const original = entriesById.get(entry.reversesJournalEntryId ?? '') ?? entry;
+      const key = entry.sourceRef ?? original.sourceRef ?? original.id;
+
+      let group = groups.get(key);
+      if (!group) {
+        const order = orders.get(key);
+        group = {
+          key,
+          type: order?.type ?? 'OTHER',
+          orderId: order?.id ?? null,
+          date: order ? order.saleDate ?? order.createdAt : original.date,
+          description: original.description,
+          revenue: 0,
+          cost: 0,
+        };
+        groups.set(key, group);
+      }
+
+      for (const line of entry.lines) {
+        const net = Number(line.credit) - Number(line.debit);
+        if (line.account.category === 'REVENUE') group.revenue += net;
+        else group.cost -= net;
+      }
+    }
+
+    const all = [...groups.values()];
+    const sum = (rows: ProfitGroup[]) => {
+      const revenue = roundMoney(rows.reduce((total, row) => total + row.revenue, 0));
+      const cost = roundMoney(rows.reduce((total, row) => total + row.cost, 0));
+      return { revenue, cost, profit: roundMoney(revenue - cost) };
+    };
+    const sales = all.filter((row) => row.type !== 'OTHER');
+    const other = all.filter((row) => row.type === 'OTHER');
+
+    const matching = (type === 'SALES' ? sales : type === 'OTHER' ? other : all).sort(
+      (a, b) => b.date.getTime() - a.date.getTime(),
+    );
+    const rows = matching.slice((page - 1) * limit, page * limit);
+    const idsOf = (rowType: ProfitGroup['type']) =>
+      rows.filter((row) => row.type === rowType).map((row) => row.orderId as string);
+
+    const [bikeDetails, partDetails] = await Promise.all([
+      this.prisma.client.order.findMany({
+        where: { id: { in: idsOf('BIKE') } },
+        select: {
+          id: true,
+          customerName: true,
+          status: true,
+          bike: { select: { chassisNumber: true, model: { select: { brand: true, modelName: true } } } },
+        },
+      }),
+      this.prisma.client.partOrder.findMany({
+        where: { id: { in: idsOf('PART') } },
+        select: {
+          id: true,
+          customerName: true,
+          status: true,
+          quantity: true,
+          part: { select: { name: true } },
+        },
+      }),
+    ]);
+    const details = new Map<string, OrderDetail>([
+      ...bikeDetails.map((order) => [order.id, {
+        customerName: order.customerName,
+        status: order.status,
+        item: `${order.bike.model.brand} ${order.bike.model.modelName} (${order.bike.chassisNumber})`,
+      }] as const),
+      ...partDetails.map((order) => [order.id, {
+        customerName: order.customerName,
+        status: order.status,
+        item: `${order.part.name} x ${order.quantity}`,
+      }] as const),
+    ]);
+
+    return {
+      totals: { overall: sum(all), sales: sum(sales), other: sum(other) },
+      data: rows.map((row) => {
+        const detail = details.get(row.orderId ?? '');
+        return {
+          key: row.key,
+          type: row.type,
+          orderId: row.orderId,
+          orderNumber: row.orderId ? row.key : null,
+          date: row.date,
+          description: detail?.item ?? row.description,
+          customerName: detail?.customerName ?? null,
+          status: detail?.status ?? null,
+          ...sum([row]),
+        };
+      }),
+      pagination: {
+        page,
+        limit,
+        total: matching.length,
+        totalPages: Math.ceil(matching.length / limit),
+      },
     };
   }
 }

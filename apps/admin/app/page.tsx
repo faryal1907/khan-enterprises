@@ -181,6 +181,11 @@ function DashboardCards({
     {
       label: role === UserRole.ADMIN ? "Total Profit" : "Scope Profit",
       field: "totalProfit",
+      // The history lists every branch, so branch-scoped managers don't get it.
+      href:
+        role === UserRole.ADMIN || stats?.scope.type === "GLOBAL"
+          ? "/profit"
+          : undefined,
       format: "currency",
       emphasis: "primary",
     },
