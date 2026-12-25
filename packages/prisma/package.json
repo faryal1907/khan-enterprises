@@ -10,7 +10,8 @@
     "migrate:dev": "prisma migrate dev",
     "migrate:deploy": "prisma migrate deploy",
     "seed": "tsx seed.ts",
-    "seed:supabase": "tsx seed-supabase.ts"
+    "seed:supabase": "tsx seed-supabase.ts",
+    "setup:instance": "tsx setup-instance.ts"
   },
   "prisma": {
     "seed": "tsx seed.ts"
