@@ -16,6 +16,7 @@ import * as XLSX from "xlsx";
 
 type OrderKind = "BIKE" | "PART";
 type OrderRow = Order & {
+  saleDate?: string | null;
   type: OrderKind;
   amount?: number;
   quantity?: number;
@@ -134,7 +135,7 @@ export default function OrdersListPage() {
       getOrderAmount(order),
       order.paymentMethod || "",
       order.status,
-      new Date(order.createdAt).toLocaleDateString(),
+      new Date(order.saleDate || order.createdAt).toLocaleDateString(),
     ]);
 
     // Create worksheet
@@ -427,7 +428,7 @@ export default function OrdersListPage() {
                     <OrderStatusBadge status={order.status} />
                   </td>
                   <td className="px-3 md:px-6 py-3 md:py-4 whitespace-nowrap text-sm" style={{ color: theme.text.primary }}>
-                    {new Date(order.createdAt).toLocaleDateString()}
+                    {new Date(order.saleDate || order.createdAt).toLocaleDateString()}
                   </td>
                 </tr>
               ))}

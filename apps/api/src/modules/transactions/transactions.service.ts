@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, BadRequestException } from "@nestjs/comm
 import { PrismaService } from "../../prisma/prisma.service";
 import { PaymentStatus, AuditAction } from "@khan/prisma";
 import { QueryTransactionsDto } from "./dto/query-transactions.dto";
+import { buildDateRange } from "../../common/sale-date";
 
 @Injectable()
 export class TransactionsService {
@@ -78,6 +79,7 @@ export class TransactionsService {
       gatewayResponse: transaction.gatewayResponse,
       webhookReceivedAt: transaction.webhookReceivedAt,
       createdAt: transaction.createdAt,
+      transactionDate: transaction.transactionDate ?? transaction.createdAt,
       updatedAt: transaction.updatedAt,
       type: isPart ? "PART" : "BIKE",
       order: {
@@ -120,10 +122,13 @@ export class TransactionsService {
   async getTransactions(query: QueryTransactionsDto) {
     const { status, method, branchId, dateFrom, dateTo } = query;
 
-    const dateFilter: any = {};
-    if (dateFrom) dateFilter.gte = new Date(dateFrom);
-    if (dateTo) dateFilter.lte = new Date(dateTo);
-    const hasDateFilter = Object.keys(dateFilter).length > 0;
+    const dateFilter = buildDateRange(dateFrom, dateTo);
+    const hasDateFilter = dateFilter !== undefined;
+    // Order payments are dated by transactionDate; older rows without one fall back to createdAt
+    const orderPaymentDateFilter = [
+      { transactionDate: dateFilter },
+      { transactionDate: null, createdAt: dateFilter },
+    ];
 
     // ── Bike order payments ────────────────────────────────────────────────
     const paymentWhere: any = { orderId: { not: null } };
@@ -131,14 +136,14 @@ export class TransactionsService {
     if (status && status !== "REVERSED") paymentWhere.status = status;
     if (method) paymentWhere.method = method;
     if (branchId) paymentWhere.order = { branchId };
-    if (hasDateFilter) paymentWhere.createdAt = dateFilter;
+    if (hasDateFilter) paymentWhere.OR = orderPaymentDateFilter;
 
     // ── Part order payments ────────────────────────────────────────────────
     const partPaymentWhere: any = { partOrderId: { not: null } };
     if (status && status !== "REVERSED") partPaymentWhere.status = status;
     if (method) partPaymentWhere.method = method;
     if (branchId) partPaymentWhere.partOrder = { branchId };
-    if (hasDateFilter) partPaymentWhere.createdAt = dateFilter;
+    if (hasDateFilter) partPaymentWhere.OR = orderPaymentDateFilter;
 
     // ── Payable payments (expense / PO payments — no orderId, but has payable allocation) ──
     const payableTxWhere: any = {
@@ -270,6 +275,7 @@ export class TransactionsService {
       gatewayReference: tx.gatewayReference,
       failureReason: tx.failureReason,
       createdAt: tx.createdAt.toISOString(),
+      transactionDate: (tx.transactionDate ?? tx.createdAt).toISOString(),
       updatedAt: tx.updatedAt.toISOString(),
       type: "BIKE" as const,
       processedBy: (tx as any).processedBy ? {
@@ -298,6 +304,7 @@ export class TransactionsService {
       gatewayReference: tx.gatewayReference,
       failureReason: tx.failureReason,
       createdAt: tx.createdAt.toISOString(),
+      transactionDate: (tx.transactionDate ?? tx.createdAt).toISOString(),
       updatedAt: tx.updatedAt.toISOString(),
       type: "PART" as const,
       processedBy: (tx as any).processedBy ? {
@@ -329,6 +336,7 @@ export class TransactionsService {
         gatewayReference: tx.gatewayReference,
         failureReason: tx.failureReason,
         createdAt: tx.createdAt.toISOString(),
+        transactionDate: tx.createdAt.toISOString(),
         updatedAt: tx.updatedAt.toISOString(),
         type: "PAYABLE" as const,
         processedBy: (tx as any).processedBy ? {
@@ -354,6 +362,7 @@ export class TransactionsService {
       gatewayReference: null,
       failureReason: null,
       createdAt: pmt.createdAt.toISOString(),
+      transactionDate: pmt.createdAt.toISOString(),
       updatedAt: pmt.createdAt.toISOString(),
       type: "RECEIVABLE" as const,
       processedBy: pmt.recordedBy ? {
@@ -381,6 +390,7 @@ export class TransactionsService {
         gatewayReference: null,
         failureReason: null,
         createdAt: pmt.createdAt.toISOString(),
+        transactionDate: pmt.createdAt.toISOString(),
         updatedAt: pmt.updatedAt.toISOString(),
         type: "VENDOR_PAYMENT" as const,
         processedBy: pmt.recordedBy ? {
@@ -411,7 +421,11 @@ export class TransactionsService {
       ...formattedReceivablePmts,
       ...filteredVendorPmts,
     ];
-    allTransactions.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    allTransactions.sort(
+      (a, b) =>
+        new Date(b.transactionDate).getTime() - new Date(a.transactionDate).getTime() ||
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    );
 
     return {
       count: allTransactions.length,

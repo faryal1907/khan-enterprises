@@ -1,5 +1,6 @@
 import { IsString, IsNotEmpty, IsOptional, IsEnum, ValidateIf, IsNumber, Min, IsDate } from 'class-validator';
 import { Type } from 'class-transformer';
+import { IsNotFutureDay } from '../../../common/sale-date';
 import { PaymentMethod } from '@khan/prisma';
 
 export class CreateCustomerOrderDto {
@@ -55,6 +56,7 @@ export class CreateCustomerOrderDto {
   /** Date of sale - if not provided, defaults to current date */
   @IsOptional()
   @IsDate()
+  @IsNotFutureDay()
   @Type(() => Date)
   saleDate?: Date;
 }

@@ -9,6 +9,7 @@ import { SummaryCard } from "@/components/summary-card";
 import { getBranches } from "@/lib/api/inventory";
 import { downloadReceipt, getTransactions, type TransactionRecord } from "@/lib/api/transactions";
 import { theme } from "@/lib/colors";
+import { formatTransactionDate } from "@/lib/dates";
 import { useAuthStore } from "@/lib/auth-store";
 import { Branch, PaymentMethod, PaymentStatus, UserRole } from "@/lib/types";
 import * as XLSX from "xlsx";
@@ -195,7 +196,7 @@ export default function TransactionsPage() {
       transaction.method,
       transaction.status,
       transaction.processedBy?.fullName || "",
-      new Date(transaction.createdAt).toLocaleString(),
+      formatTransactionDate(transaction.transactionDate),
     ]);
 
     // Create worksheet
@@ -481,7 +482,7 @@ export default function TransactionsPage() {
                       {transaction.processedBy?.fullName || "—"}
                     </td>
                     <td className="px-3 md:px-6 py-3 md:py-4 text-sm" style={{ color: theme.text.primary }}>
-                      {new Date(transaction.createdAt).toLocaleString()}
+                      {formatTransactionDate(transaction.transactionDate)}
                     </td>
                     <td className="px-3 md:px-6 py-3 md:py-4 text-sm">
                       <div className="flex gap-2 md:gap-3 whitespace-nowrap">

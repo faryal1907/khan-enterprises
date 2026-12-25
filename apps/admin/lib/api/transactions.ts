@@ -27,6 +27,8 @@ export type TransactionRecord = {
   gatewayReference?: string | null;
   failureReason?: string | null;
   createdAt: string;
+  /** When the sale/payment happened; can differ from createdAt for backdated sales */
+  transactionDate: string;
   updatedAt: string;
   type: "BIKE" | "PART" | "PAYABLE" | "RECEIVABLE" | "VENDOR_PAYMENT";
   /** Present for BIKE and PART transactions */

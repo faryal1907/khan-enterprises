@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException } from "@nestjs/common";
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { QueryOrdersDto } from "./dto/query-orders.dto";
 import { UpdateOrderStatusDto } from "./dto/update-order-status.dto";
@@ -14,6 +14,7 @@ import { OrderStatus, BikeStatus, PaymentStatus, AuditAction, PaymentState, Jour
 import { OrderAlertsService } from "../order-alerts/order-alerts.service";
 import { AlertType } from "../order-alerts/dto/get-alerts.dto";
 import { generateSequentialOrderNumber } from "../../common/utils";
+import { buildDateRange, paidAtSale, saleDateInRange } from "../../common/sale-date";
 
 @Injectable()
 export class OrdersService {
@@ -107,14 +108,9 @@ export class OrdersService {
       where.pickupType = query.pickupType;
     }
 
-    if (query.dateFrom || query.dateTo) {
-      where.createdAt = {};
-      if (query.dateFrom) {
-        where.createdAt.gte = new Date(query.dateFrom);
-      }
-      if (query.dateTo) {
-        where.createdAt.lte = new Date(query.dateTo);
-      }
+    const dateRange = buildDateRange(query.dateFrom, query.dateTo);
+    if (dateRange) {
+      where.AND = [...(where.AND ?? []), saleDateInRange(dateRange)];
     }
 
     if (query.search) {
@@ -499,29 +495,54 @@ export class OrdersService {
     if (dto.customerCNIC !== undefined) updateData.customerCNIC = dto.customerCNIC;
     if (dto.customerAddress !== undefined) updateData.customerAddress = dto.customerAddress;
 
-    return this.prisma.client.order.update({
-      where: { id },
-      data: {
-        ...updateData,
-        // Only update processedById if the action is taken by a staff member
-        ...(user?.role !== "CUSTOMER" && { processedById: user.id }),
-      },
-      include: {
-        bike: {
-          include: {
-            model: true,
-            branch: true,
+    if (dto.saleDate !== undefined && user?.role === "CUSTOMER") {
+      throw new ForbiddenException("Only staff can change the sale date");
+    }
+
+    return this.prisma.client.$transaction(async (tx) => {
+      if (dto.saleDate) {
+        updateData.saleDate = dto.saleDate;
+        await tx.paymentTransaction.updateMany({
+          where: { orderId: id, ...paidAtSale(order) },
+          data: { transactionDate: dto.saleDate },
+        });
+        await tx.auditLog.create({
+          data: {
+            userId: user.id,
+            userRole: user.role,
+            action: AuditAction.UPDATE,
+            entityType: "ORDER",
+            entityId: id,
+            oldValue: { saleDate: order.saleDate?.toISOString() ?? null },
+            newValue: { saleDate: dto.saleDate.toISOString(), orderNumber: order.orderNumber },
+          },
+        });
+      }
+
+      return tx.order.update({
+        where: { id },
+        data: {
+          ...updateData,
+          // Only update processedById if the action is taken by a staff member
+          ...(user?.role !== "CUSTOMER" && { processedById: user.id }),
+        },
+        include: {
+          bike: {
+            include: {
+              model: true,
+              branch: true,
+            },
+          },
+          branch: true,
+          processedBy: {
+            select: {
+              id: true,
+              fullName: true,
+              email: true,
+            },
           },
         },
-        branch: true,
-        processedBy: {
-          select: {
-            id: true,
-            fullName: true,
-            email: true,
-          },
-        },
-      },
+      });
     });
   }
 
@@ -860,10 +881,10 @@ export class OrdersService {
             status: PaymentStatus.SUCCESS,
             verifiedAt: new Date(),
             verifiedById: user.id,
+            transactionDate: new Date(),
           },
         });
       } else {
-        const order = await tx.order.findUnique({ where: { id: orderId } });
         transaction = await tx.paymentTransaction.create({
           data: {
             orderId,
@@ -875,7 +896,7 @@ export class OrdersService {
             verifiedById: user.id,
             processedById: user.id,
             originalAmount: dto.amount,
-            transactionDate: order?.saleDate || new Date(),
+            transactionDate: new Date(), // the day this payment was received, not the sale date
           },
         });
       }

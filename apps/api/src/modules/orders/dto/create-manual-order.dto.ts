@@ -1,5 +1,6 @@
 import { IsString, IsNotEmpty, IsNumber, IsOptional, Min, IsEnum, IsDate } from 'class-validator';
 import { Type } from 'class-transformer';
+import { IsNotFutureDay } from '../../../common/sale-date';
 import { PaymentMethod } from '@khan/prisma';
 
 export enum OrderType {
@@ -65,6 +66,7 @@ export class CreateManualOrderDto {
   /** Date of sale - if not provided, defaults to current date */
   @IsOptional()
   @IsDate()
+  @IsNotFutureDay()
   @Type(() => Date)
   saleDate?: Date;
 }
