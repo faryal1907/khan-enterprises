@@ -36,6 +36,29 @@ export interface DashboardStats {
   bikesSold?: number;
 }
 
+export interface ProfitTotals {
+  revenue: number;
+  cost: number;
+  profit: number;
+}
+
+export interface ProfitHistoryRow extends ProfitTotals {
+  key: string;
+  type: "BIKE" | "PART" | "OTHER";
+  orderId: string | null;
+  orderNumber: string | null;
+  date: string;
+  description: string;
+  customerName: string | null;
+  status: string | null;
+}
+
+export interface ProfitHistory {
+  totals: { overall: ProfitTotals; sales: ProfitTotals; other: ProfitTotals };
+  data: ProfitHistoryRow[];
+  pagination: { page: number; limit: number; total: number; totalPages: number };
+}
+
 export interface LoginResponse {
   accessToken: string;
   refreshToken: string;
