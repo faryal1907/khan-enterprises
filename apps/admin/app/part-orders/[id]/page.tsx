@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { theme } from "@/lib/colors";
+import { formatTransactionDate, toDateInputValue } from "@/lib/dates";
 import { OrderStatus, PaymentMethod, UserRole } from "@/lib/types";
 import { getPartOrderById, updatePartOrderStatus, cancelPartOrder, downloadInvoice, markPartOrderAsPickedByCustomer, verifyPartPayment, recordPartOrderPayment, completePartOrderDetails } from "@/lib/api/orders";
 import { approveDelivery } from "@/lib/api/deliveries";
@@ -42,6 +43,7 @@ export default function PartOrderDetailPage() {
     customerPhone: "",
     customerAddress: "",
   });
+  const [saleDate, setSaleDate] = useState("");
 
   const fetchOrder = useCallback(async () => {
     setLoading(true);
@@ -150,14 +152,16 @@ export default function PartOrderDetailPage() {
   const handleEditCustomerInfo = async () => {
     try {
       setActionLoading(true);
-      await completePartOrderDetails(orderId, customerData);
+      // Only send the sale date when it was changed, so its original time is kept otherwise
+      const saleDateChanged = saleDate && saleDate !== toDateInputValue(order.saleDate || order.createdAt);
+      await completePartOrderDetails(orderId, { ...customerData, ...(saleDateChanged && { saleDate }) });
       const updatedOrder = await getPartOrderById(orderId);
       setOrder(updatedOrder);
       setShowEditCustomerModal(false);
-      toast.success("Customer information updated successfully");
+      toast.success("Sale information updated successfully");
     } catch (error: any) {
       console.warn("Failed to update customer info:", error?.message || error);
-      toast.error(error?.message || "Failed to update customer information");
+      toast.error([error?.response?.data?.message ?? error?.message ?? "Failed to update sale information"].flat().join(", "));
     } finally {
       setActionLoading(false);
     }
@@ -170,6 +174,7 @@ export default function PartOrderDetailPage() {
         customerPhone: order.customerPhone || "",
         customerAddress: order.customerAddress || "",
       });
+      setSaleDate(toDateInputValue(order.saleDate || order.createdAt));
       setShowEditCustomerModal(true);
     }
   };
@@ -469,6 +474,14 @@ export default function PartOrderDetailPage() {
                   {order.customerAddress || "—"}
                 </p>
               </div>
+              <div>
+                <label className="block text-xs font-medium uppercase tracking-wider mb-1" style={{ color: theme.text.muted }}>
+                  Sale Date
+                </label>
+                <p className="text-sm font-medium" style={{ color: theme.text.primary }}>
+                  {formatTransactionDate(order.saleDate || order.createdAt)}
+                </p>
+              </div>
             </div>
           </div>
 
@@ -707,7 +720,7 @@ export default function PartOrderDetailPage() {
                         {transaction.processedBy?.fullName || "—"}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap text-xs" style={{ color: theme.text.primary }}>
-                        {new Date(transaction.createdAt).toLocaleString()}
+                        {formatTransactionDate(transaction.transactionDate || transaction.createdAt)}
                       </td>
                     </tr>
                   ))}
@@ -1038,7 +1051,7 @@ export default function PartOrderDetailPage() {
       {/* Edit Customer Info Modal */}
       {showEditCustomerModal && (
         <ActionModal
-          title="Edit Customer Information"
+          title="Edit Sale Information"
           onClose={() => {
             if (actionLoading) return;
             setShowEditCustomerModal(false);
@@ -1096,6 +1109,25 @@ export default function PartOrderDetailPage() {
                 }}
                 rows={3}
                 placeholder="Enter customer address"
+                disabled={actionLoading}
+              />
+            </div>
+            <div>
+              <label htmlFor="edit-sale-date" className="block text-sm font-medium mb-2" style={{ color: theme.text.secondary }}>
+                Date of Sale
+              </label>
+              <input
+                id="edit-sale-date"
+                type="date"
+                value={saleDate}
+                max={toDateInputValue(new Date())}
+                onChange={(e) => setSaleDate(e.target.value)}
+                className="w-full px-3 py-2 rounded text-sm"
+                style={{
+                  backgroundColor: theme.backgrounds.tertiary,
+                  border: `1px solid ${theme.borders.medium}`,
+                  color: theme.text.primary,
+                }}
                 disabled={actionLoading}
               />
             </div>

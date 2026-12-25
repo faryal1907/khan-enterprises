@@ -2,6 +2,7 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { theme } from "@/lib/colors";
+import { toDateInputValue } from "@/lib/dates";
 import { toast } from "sonner";
 import { getBikes, getParts } from "@/lib/api/inventory";
 import { createManualOrder, createManualPartOrder } from "@/lib/api/orders";
@@ -485,6 +486,7 @@ export default function ManualOrderPage() {
               <input
                 type="date"
                 value={formData.saleDate}
+                max={toDateInputValue(new Date())}
                 onChange={(e) => handleInputChange("saleDate", e.target.value)}
                 disabled={isSubmitting}
                 className="w-full px-3 py-2 rounded text-sm"

@@ -1,13 +1,15 @@
-import { Injectable, NotFoundException, BadRequestException } from "@nestjs/common";
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { CreatePartOrderDto } from "./dto/create-part-order.dto";
 import { CreateManualPartOrderDto } from "./dto/create-manual-part-order.dto";
+import { CompletePartOrderDetailsDto } from "./dto/complete-part-order-details.dto";
 import { QueryPartOrdersDto } from "./dto/query-part-orders.dto";
 import { RevenueQueryDto, RevenueDuration } from "../orders/dto/revenue-query.dto";
 import { OrderAlertsService } from "../order-alerts/order-alerts.service";
 import { AlertType } from "../order-alerts/dto/get-alerts.dto";
 import { OrderStatus, PaymentStatus, PaymentMethod, BikeStatus, AuditAction, AccountSubtype, JournalStatus, PaymentState } from "@khan/prisma";
 import { generateSequentialOrderNumber } from "../../common/utils";
+import { buildDateRange, paidAtSale, saleDateInRange } from "../../common/sale-date";
 @Injectable()
 export class PartOrdersService {
   constructor(
@@ -351,14 +353,9 @@ const partOrder = await tx.partOrder.create({
       where.pickupType = query.pickupType;
     }
 
-    if (query.dateFrom || query.dateTo) {
-      where.createdAt = {};
-      if (query.dateFrom) {
-        where.createdAt.gte = new Date(query.dateFrom);
-      }
-      if (query.dateTo) {
-        where.createdAt.lte = new Date(query.dateTo);
-      }
+    const dateRange = buildDateRange(query.dateFrom, query.dateTo);
+    if (dateRange) {
+      where.AND = [...(where.AND ?? []), saleDateInRange(dateRange)];
     }
 
     if (query.search) {
@@ -460,7 +457,7 @@ const partOrder = await tx.partOrder.create({
    * Complete/update customer details of a part order
    * Customer info can be updated at any order status
    */
-  async completePartOrderDetails(id: string, dto: { customerName?: string; customerPhone?: string; customerAddress?: string }, user: any) {
+  async completePartOrderDetails(id: string, dto: CompletePartOrderDetailsDto, user: any) {
     const order = await this.prisma.client.partOrder.findUnique({
       where: { id },
     });
@@ -476,29 +473,54 @@ const partOrder = await tx.partOrder.create({
     if (dto.customerPhone !== undefined) updateData.customerPhone = dto.customerPhone;
     if (dto.customerAddress !== undefined) updateData.customerAddress = dto.customerAddress;
 
-    return this.prisma.client.partOrder.update({
-      where: { id },
-      data: {
-        ...updateData,
-        // Only update processedById if the action is taken by a staff member
-        ...(user?.role !== "CUSTOMER" && { processedById: user.id }),
-      },
-      include: {
-        part: true,
-        partInventory: {
-          include: {
-            part: true,
+    if (dto.saleDate !== undefined && user?.role === "CUSTOMER") {
+      throw new ForbiddenException("Only staff can change the sale date");
+    }
+
+    return this.prisma.client.$transaction(async (tx) => {
+      if (dto.saleDate) {
+        updateData.saleDate = dto.saleDate;
+        await tx.partPaymentTransaction.updateMany({
+          where: { partOrderId: id, ...paidAtSale(order) },
+          data: { transactionDate: dto.saleDate },
+        });
+        await tx.auditLog.create({
+          data: {
+            userId: user.id,
+            userRole: user.role,
+            action: AuditAction.UPDATE,
+            entityType: "PART_ORDER",
+            entityId: id,
+            oldValue: { saleDate: order.saleDate?.toISOString() ?? null },
+            newValue: { saleDate: dto.saleDate.toISOString(), orderNumber: order.orderNumber },
+          },
+        });
+      }
+
+      return tx.partOrder.update({
+        where: { id },
+        data: {
+          ...updateData,
+          // Only update processedById if the action is taken by a staff member
+          ...(user?.role !== "CUSTOMER" && { processedById: user.id }),
+        },
+        include: {
+          part: true,
+          partInventory: {
+            include: {
+              part: true,
+            },
+          },
+          branch: true,
+          processedBy: {
+            select: {
+              id: true,
+              fullName: true,
+              email: true,
+            },
           },
         },
-        branch: true,
-        processedBy: {
-          select: {
-            id: true,
-            fullName: true,
-            email: true,
-          },
-        },
-      },
+      });
     });
   }
 
@@ -1413,10 +1435,10 @@ const partOrder = await tx.partOrder.create({
             status: txStatus,
             verifiedAt: txStatus === PaymentStatus.SUCCESS ? new Date() : null,
             verifiedById: txStatus === PaymentStatus.SUCCESS ? user.id : null,
+            transactionDate: new Date(),
           },
         });
       } else {
-        const partOrder = await tx.partOrder.findUnique({ where: { id: partOrderId } });
         transaction = await tx.partPaymentTransaction.create({
           data: {
             partOrderId,
@@ -1428,7 +1450,7 @@ const partOrder = await tx.partOrder.create({
             verifiedById: txStatus === PaymentStatus.SUCCESS ? user.id : null,
             processedById: user.id,
             originalAmount: dto.amount,
-            transactionDate: partOrder?.saleDate || new Date(),
+            transactionDate: new Date(), // the day this payment was received, not the sale date
           },
         });
       }

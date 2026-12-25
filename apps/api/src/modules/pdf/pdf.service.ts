@@ -7,6 +7,16 @@ import SVGtoPDF = require('svg-to-pdfkit');
 
 @Injectable()
 export class PdfService {
+  /** Format in Pakistan time so the printed day doesn't depend on the server's timezone. */
+  private formatDate(date: Date | string): string {
+    return new Date(date).toLocaleDateString('en-US', {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      timeZone: 'Asia/Karachi',
+    });
+  }
+
   generateInvoice(order: any): Readable {
     // Use A4 size explicitly; autoFirstPage gives us one page only
     const doc = new PDFDocument({ margin: 30, size: 'A4', autoFirstPage: true });
@@ -54,7 +64,7 @@ export class PdfService {
     doc.font('Helvetica-Bold').fontSize(8).fillColor('#74950A').text('Order Number', 30, 131, { align: 'center', width: 267 });
     doc.font('Helvetica').fontSize(8).fillColor('black').text(order.orderNumber, 30, 141, { align: 'center', width: 267 });
     doc.font('Helvetica-Bold').fontSize(8).fillColor('#74950A').text('Date', 297, 131, { align: 'center', width: 268 });
-    const dateFormatted = new Date(order.createdAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+    const dateFormatted = this.formatDate(order.saleDate ?? order.createdAt);
     doc.font('Helvetica').fontSize(8).fillColor('black').text(dateFormatted, 297, 141, { align: 'center', width: 268 });
 
     const R = 20; // row height
@@ -191,7 +201,7 @@ export class PdfService {
     doc.font('Helvetica-Bold').fontSize(8).fillColor('#74950A').text('Receipt ID', 30, 131, { align: 'center', width: 267 });
     doc.font('Helvetica').fontSize(8).fillColor('black').text(transaction.id, 30, 141, { align: 'center', width: 267 });
     doc.font('Helvetica-Bold').fontSize(8).fillColor('#74950A').text('Date', 297, 131, { align: 'center', width: 268 });
-    const dateFormatted = new Date(transaction.createdAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+    const dateFormatted = this.formatDate(transaction.transactionDate ?? transaction.createdAt);
     doc.font('Helvetica').fontSize(8).fillColor('black').text(dateFormatted, 297, 141, { align: 'center', width: 268 });
 
     const R = 20;
