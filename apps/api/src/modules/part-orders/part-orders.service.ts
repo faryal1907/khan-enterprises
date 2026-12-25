@@ -732,7 +732,11 @@ const partOrder = await tx.partOrder.create({
       const revAcc = await tx.account.findFirst({ where: { subtype: AccountSubtype.REVENUE } });
 
       // 1. Reverse the original sale entry: DR Revenue, CR A/R
-      if (arAcc && revAcc) {
+      //    Orders whose payment was rejected in the past may already have this entry.
+      const saleReversal = await tx.journalEntry.findUnique({
+        where: { entryNo: `JV-REV-${order.orderNumber}` },
+      });
+      if (arAcc && revAcc && !saleReversal) {
         await tx.journalEntry.create({
           data: {
             entryNo: `JV-REV-${order.orderNumber}`,
@@ -1341,26 +1345,8 @@ const partOrder = await tx.partOrder.create({
           },
         });
 
-        // Reverse Sale JV
-        const arAcc = await tx.account.findFirst({ where: { subtype: AccountSubtype.AR } });
-        const revAcc = await tx.account.findFirst({ where: { subtype: AccountSubtype.REVENUE } });
-        
-        if (arAcc && revAcc) {
-          await tx.journalEntry.create({
-            data: {
-              entryNo: `JV-REV-${order.orderNumber}`,
-              description: `Reversal of part sale for ${order.orderNumber} due to failed payment`,
-              sourceRef: order.orderNumber,
-              status: JournalStatus.POSTED,
-              lines: {
-                create: [
-                  { accountId: revAcc.id, debit: Number(order.amount), credit: 0 },
-                  { accountId: arAcc.id, debit: 0, credit: Number(order.amount) },
-                ]
-              }
-            }
-          });
-        }
+        // The order stays open for another payment, so its sale stays booked.
+        // Cancelling the order is what reverses it.
       }
 
       await tx.auditLog.create({
