@@ -766,7 +766,7 @@ export class OrdersService {
    *  - original sale (DR Revenue, CR A/R)
    *  - each successful payment (DR A/R, CR payment account)
    *  - COGS + Inventory (DR Inventory, CR COGS)
-   * Mirrored for both manual cancellation and expired-reservation auto-cancel.
+   * Used by manual cancellation, expired-reservation auto-cancel and payment rejection.
    * Uses the in-memory `order.transactions` snapshot so it reverses exactly what was booked.
    */
   private async reverseBikeSaleAccounting(tx: any, order: any, paymentTransactionsToReverse: any[]) {
@@ -1771,26 +1771,9 @@ export class OrdersService {
           },
         });
 
-        // 5. Reverse Sale JV
-        const arAcc = await tx.account.findFirst({ where: { subtype: AccountSubtype.AR } });
-        const revAcc = await tx.account.findFirst({ where: { subtype: AccountSubtype.REVENUE } });
-        
-        if (arAcc && revAcc) {
-          await tx.journalEntry.create({
-            data: {
-              entryNo: `JV-REV-${order.orderNumber}`,
-              description: `Reversal of sale for ${order.orderNumber} due to failed payment`,
-              sourceRef: order.orderNumber,
-              status: JournalStatus.POSTED,
-              lines: {
-                create: [
-                  { accountId: revAcc.id, debit: Number(order.totalAmount), credit: 0 },
-                  { accountId: arAcc.id, debit: 0, credit: Number(order.totalAmount) },
-                ]
-              }
-            }
-          });
-        }
+        // 5. Reverse the sale and COGS/inventory entries. The rejected payment
+        // was never posted, so there is no payment entry to reverse.
+        await this.reverseBikeSaleAccounting(tx, order, []);
 
         // 6. Update bike to AVAILABLE
         await tx.bikeUnit.update({
