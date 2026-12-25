@@ -626,6 +626,8 @@ export class VendorService {
     }
 
     const result = await this.prisma.client.$transaction(async (tx) => {
+      await this.lockPartCosts(tx);
+
       const inventoryAcc = await tx.account.findFirst({ where: { subtype: AccountSubtype.INVENTORY } });
       const prepaidAcc = await tx.account.findFirst({ where: { subtype: AccountSubtype.VENDOR_PREPAID } });
       if (!inventoryAcc || !prepaidAcc) {
@@ -769,6 +771,63 @@ export class VendorService {
     return { ...result, newPrepaidBalance };
   }
 
+  /**
+   * Make allocations and returns run one at a time, because each one reads the
+   * stock and average cost left by the one before. Released when tx ends.
+   */
+  private async lockPartCosts(tx: any) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('part-costs'))`;
+  }
+
+  /**
+   * Take returned parts out of each part's average cost at the vendor's price.
+   * Returns the amount the remaining stock can't absorb (positive when the vendor
+   * refunds more than the stock was worth), which has to go to COGS.
+   * Must run before the returned quantities are removed from stock.
+   */
+  private async updatePartCostsForReturn(
+    tx: any,
+    returns: { partInventoryId: string; quantity: number; totalCost: number }[],
+  ): Promise<number> {
+    const byPart = new Map<string, { quantity: number; refund: number }>();
+    for (const line of returns) {
+      const { partId } = await tx.partInventory.findUniqueOrThrow({
+        where: { id: line.partInventoryId },
+        select: { partId: true },
+      });
+      const total = byPart.get(partId) ?? { quantity: 0, refund: 0 };
+      total.quantity += line.quantity;
+      total.refund += line.totalCost;
+      byPart.set(partId, total);
+    }
+
+    let variance = 0;
+    for (const [partId, { quantity, refund }] of byPart) {
+      const part = await tx.part.findUniqueOrThrow({ where: { id: partId } });
+      const currentCost = Number(part.purchaseCost ?? 0);
+      if (currentCost <= 0) continue; // no recorded cost to correct
+
+      const { _sum } = await tx.partInventory.aggregate({
+        where: { partId },
+        _sum: { quantity: true },
+      });
+      const remaining = (_sum.quantity ?? 0) - quantity;
+      const averageCost = remaining > 0
+        ? (remaining * currentCost + quantity * currentCost - refund) / remaining
+        : 0;
+
+      if (averageCost > 0) {
+        await tx.part.update({
+          where: { id: partId },
+          data: { purchaseCost: averageCost.toFixed(2) },
+        });
+      } else {
+        variance += refund - quantity * currentCost;
+      }
+    }
+    return Math.round(variance * 100) / 100;
+  }
+
   // ─── Return Defective Inventory ────────────────────────────────────────────────
   // CR Inventory / DR Vendor Prepaid (reverses an allocation)
   async returnDefectiveInventory(
@@ -789,6 +848,8 @@ export class VendorService {
     }
 
     const result = await this.prisma.client.$transaction(async (tx) => {
+      await this.lockPartCosts(tx);
+
       // Validate and fetch bikes to return
       const bikesToReturn = await tx.bikeUnit.findMany({
         where: {
@@ -902,6 +963,14 @@ if (bikesWithCancelledOrders.length > 0) {
       const returnDate = new Date(`${data.date}T12:00:00Z`);
       const entryNo = `JV-DR-${Date.now()}`;
 
+      const costVariance = await this.updatePartCostsForReturn(tx, partTotalsWithCosts);
+      const cogsAcc = costVariance !== 0
+        ? await tx.account.findFirst({ where: { subtype: AccountSubtype.COGS } })
+        : null;
+      if (costVariance !== 0 && !cogsAcc) {
+        throw new NotFoundException("Cost of Goods Sold account not found in Chart of Accounts");
+      }
+
       // Create journal entry: CR Inventory / DR Vendor Prepaid
       const journalEntry = await tx.journalEntry.create({
         data: {
@@ -912,8 +981,15 @@ if (bikesWithCancelledOrders.length > 0) {
           status: JournalStatus.POSTED,
           lines: {
             create: [
-              { accountId: inventoryAcc.id, debit: 0, credit: totalAmount },
+              { accountId: inventoryAcc.id, debit: 0, credit: totalAmount - costVariance },
               { accountId: prepaidAcc.id, debit: totalAmount, credit: 0 },
+              ...(cogsAcc
+                ? [{
+                    accountId: cogsAcc.id,
+                    debit: Math.max(0, -costVariance),
+                    credit: Math.max(0, costVariance),
+                  }]
+                : []),
             ],
           },
         },
