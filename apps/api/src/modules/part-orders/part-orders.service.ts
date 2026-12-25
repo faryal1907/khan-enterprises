@@ -569,7 +569,7 @@ const partOrder = await tx.partOrder.create({
         await this.restorePartOrderStock(tx, order);
         // Reverse COGS + restore Inventory GL only if stock was actually deducted
         if (this.isStockDeductedStatus(order.status)) {
-          await this.reversePartCogs(tx, order.orderNumber, order.partId, order.quantity);
+          await this.reversePartCogs(tx, order.orderNumber);
         }
       }
 
@@ -724,7 +724,7 @@ const partOrder = await tx.partOrder.create({
       // 3. Reverse COGS and restore Inventory value (only if stock was actually deducted)
       const stockDeducted = order.status === OrderStatus.CONFIRMED || order.status === OrderStatus.READY_FOR_DELIVERY || order.status === OrderStatus.DELIVERED;
       if (stockDeducted) {
-        await this.reversePartCogs(tx, order.orderNumber, order.partId, order.quantity);
+        await this.reversePartCogs(tx, order.orderNumber);
       }
 
       // Reverse Accounting Entries
@@ -1713,16 +1713,14 @@ const partOrder = await tx.partOrder.create({
 
   /**
    * Reverse the COGS + Inventory entry posted at sale time.
-   * DR Inventory (1003), CR COGS (5001) by cost = purchaseCost * quantity.
+   * Mirrors the booked amounts, because the part's cost may have changed since.
    */
-  private async reversePartCogs(tx: any, sourceRef: string, partId: string, quantity: number) {
-    const part = await tx.part.findUnique({ where: { id: partId } });
-    const cost = Number(part?.purchaseCost || 0) * quantity;
-    if (cost <= 0) return;
-
-    const cogsAcc = await tx.account.findUnique({ where: { code: '5001' } });
-    const inventoryAcc = await tx.account.findUnique({ where: { code: '1003' } });
-    if (!cogsAcc || !inventoryAcc) return;
+  private async reversePartCogs(tx: any, sourceRef: string) {
+    const original = await tx.journalEntry.findUnique({
+      where: { entryNo: `JV-COGS-${sourceRef}` },
+      include: { lines: true },
+    });
+    if (!original) return;
 
     await tx.journalEntry.create({
       data: {
@@ -1732,10 +1730,11 @@ const partOrder = await tx.partOrder.create({
         status: JournalStatus.POSTED,
         isReversal: true,
         lines: {
-          create: [
-            { accountId: inventoryAcc.id, debit: cost, credit: 0 },
-            { accountId: cogsAcc.id, debit: 0, credit: cost },
-          ],
+          create: original.lines.map((line: any) => ({
+            accountId: line.accountId,
+            debit: line.credit,
+            credit: line.debit,
+          })),
         },
       },
     });
